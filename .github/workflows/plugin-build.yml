@@ -790,6 +790,10 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        # the Go that src/go.mod names, on every runner: the Mac one failed at `go env` without this (12-26). No cache: it would outlive the run in a public repository
+        if: steps.v.outputs.kind == 'go'
+        with: { go-version-file: src/src/go.mod, cache: false }
       - name: Build the selected target
         working-directory: src
         run: |
