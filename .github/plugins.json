@@ -4,6 +4,7 @@
   "jianzhichun/designz-render-server": {
    "id": "DESIGNZ_RENDER_SERVER",
    "kind": "rust",
+   "mac": "intel",
    "name": "designz"
   },
   "jianzhichun/dingz-dingtalkagentx": {
@@ -14,6 +15,7 @@
   "jianzhichun/earthz-rustgis": {
    "id": "EARTHZ_RUSTGIS",
    "kind": "rust",
+   "mac": "intel",
    "name": "earthz"
   },
   "jianzhichun/feishuz-larkagentx": {

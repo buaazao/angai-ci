@@ -76,6 +76,7 @@ jobs:
       mode: ${{ steps.m.outputs.mode }}      # public (build) | sealed (sealed_native) | macos (sealed_macos)
       name: ${{ steps.m.outputs.name }}      # sealed: the artifact's name
       kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go
+      cross: ${{ steps.m.outputs.cross }}    # sealed: 1 when an Intel Mac makes the Apple-silicon program
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: .github, persist-credentials: false }
@@ -126,11 +127,14 @@ jobs:
               raise SystemExit("this key id belongs to an encrypted-only repository")
           else:
               mode = "public"
+          cross = mode == "sealed" and how.get("mac") == "intel"
+          if cross:
+              runners["mac-arm64-native"] = "macos-15-intel"      # its ci/build.sh names the Apple target; Apple-silicon machines are the scarce ones
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
           for k, v in {"mode": mode, "name": how["name"] if mode == "sealed" else "", "kind": how["kind"] if mode == "sealed" else "",
-                       }.items():
+                       "cross": "1" if cross else ""}.items():
               print(f"{k}={v}")
           print("include=" + json.dumps([{"target": t, "runner": runners[t]} for t in ts]))
           PY
@@ -751,6 +755,7 @@ jobs:
         env:
           NAME: ${{ needs.plan.outputs.name }}
           KIND: ${{ needs.plan.outputs.kind }}
+          CROSS: ${{ needs.plan.outputs.cross }}
           PROFILE: ${{ inputs.ci_profile }}
           EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
         run: |
@@ -761,9 +766,10 @@ jobs:
           test -n "$NAME" && test -n "$KIND"            # both from the registry, by way of `plan`
           printf 'name=%s\nkind=%s\ntest=%s\n' "$NAME" "$KIND" "$test" >> "$GITHUB_OUTPUT"
           printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'
-          case "$TARGET/$RUNNER_OS/$RUNNER_ARCH" in
-            linux-x64/Linux/X64|win-x64/Windows/X64|mac-arm64-native/macOS/ARM64) ;;
-            *) exit 1 ;;                                # no -intel or cross builds here: what is delivered runs on the host it was built on
+          case "$TARGET/$RUNNER_OS/$RUNNER_ARCH/$CROSS" in
+            linux-x64/Linux/X64/*|win-x64/Windows/X64/*|mac-arm64-native/macOS/ARM64/) ;;
+            mac-arm64-native/macOS/X64/1) ;;            # cross-compiled by its own ci/build.sh; every Mac program is checked for arm64 below
+            *) exit 1 ;;                                # else what is delivered runs on the host it was built on
           esac
           test "${RUNNER_DEBUG:-0}" != 1
           git config --global core.autocrlf false
@@ -784,7 +790,7 @@ jobs:
           SEAL
           head -c 3000000 /dev/zero > "$tmp/probe.bin"
           case "$RUNNER_OS" in
-            macOS) tries=(/opt/homebrew/opt/openssl@3/bin/openssl openssl) ;;
+            macOS) tries=(/opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl) ;;
             Windows) tries=(openssl /mingw64/bin/openssl.exe /usr/bin/openssl.exe "/c/Program Files/OpenSSL/bin/openssl.exe" "/c/Program Files/Git/mingw64/bin/openssl.exe") ;;
             *) tries=(openssl) ;;
           esac
@@ -824,8 +830,9 @@ jobs:
           target=$TARGET; shell=bash
           if [ "$TARGET" = mac-arm64-native ]; then
             target=mac-arm64
-            if ! test -x /opt/homebrew/bin/bash; then HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1; fi
-            shell=/opt/homebrew/bin/bash
+            brew=$(brew --prefix)                       # /opt/homebrew on Apple silicon, /usr/local on Intel
+            if ! test -x "$brew/bin/bash"; then HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1; fi
+            shell=$brew/bin/bash
           fi
           umask 077
           log=$tmp/private.log; : > "$log"          # kept on the runner: sealed below when something fails
@@ -932,6 +939,42 @@ jobs:
           if bad:
               print("GPL/AGPL dependencies: " + "; ".join(bad), file=sys.stderr); sys.exit(1)
           PY
+      - name: Every Mac program of a cross build is for Apple silicon
+        if: steps.v.outputs.test == '' && needs.plan.outputs.cross == '1' && runner.os == 'macOS'
+        working-directory: src/ci/out
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "Wrong CPU" >&3' ERR
+          python3 -I - <<'PY'
+          import os, struct, sys, tarfile, zipfile
+          seen, bad = 0, []
+          def look(label, b):
+              global seen
+              cpus = None
+              if b[:4] == b"\xcf\xfa\xed\xfe": cpus = [struct.unpack_from("<I", b, 4)[0]]
+              elif b[:4] == b"\xca\xfe\xba\xbe" and 1 <= struct.unpack_from(">I", b, 4)[0] <= 4:
+                  cpus = [struct.unpack_from(">I", b, 8 + 20 * i)[0] for i in range(struct.unpack_from(">I", b, 4)[0])]
+              if cpus is None: return
+              seen += 1
+              if cpus != [0x0100000c]: bad.append(f"{label} {[hex(c) for c in cpus]}")
+          for root, _, files in os.walk("."):
+              for f in files:
+                  p = os.path.join(root, f)
+                  if f.endswith((".tar.gz", ".tgz")):
+                      with tarfile.open(p) as t:
+                          for m in t:
+                              if m.isfile(): look(f"{p}:{m.name}", t.extractfile(m).read(4096))
+                  elif f.endswith(".zip"):
+                      with zipfile.ZipFile(p) as z:
+                          for n in z.namelist():
+                              with z.open(n) as h: look(f"{p}:{n}", h.read(4096))
+                  else:
+                      with open(p, "rb") as h: look(p, h.read(4096))
+          print(f"{seen} Mac programs")
+          if bad or not seen: sys.exit("not arm64 only: " + ("; ".join(bad) or "no program found"))
+          PY
+          echo "Apple-silicon programs only" >&3
       - name: Verify the deliverables and make one archive
         if: steps.v.outputs.test == ''
         working-directory: src
