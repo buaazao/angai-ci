@@ -11,6 +11,12 @@
   "jianzhichun/vectorz-vectorcraft"
  ],
  "sealed": {
+  "jianzhichun/ang-client": {
+   "deps": [],
+   "id": "ANG_CLIENT",
+   "kind": "modules",
+   "name": "angclient"
+  },
   "jianzhichun/cadz-render-server": {
    "deps": [
     {
@@ -84,7 +90,7 @@
   "jianzhichun/paut-dsh": {
    "deps": [],
    "id": "PAUT_DSH",
-   "kind": "python",
+   "kind": "modules",
    "name": "paut"
   },
   "jianzhichun/pcbz-engine": {
